@@ -200,7 +200,7 @@ export function App() {
           <h1 className="mt-3 text-lg font-semibold text-slate-50">Backend API Unavailable</h1>
           <p className="mt-2 text-sm text-slate-400">{error}</p>
           <p className="mt-3 rounded-lg bg-frost-950 p-2.5 font-mono text-[11px] text-slate-300">
-            backend\.venv\Scripts\uvicorn.exe frostgrid.main:app --port 8000
+            backend\.venv\Scripts\uvicorn.exe frostgrid.main:app --port 8100
           </p>
           <p className="mt-2 text-[11px] text-slate-500">
             FrostGrid never substitutes fabricated live telemetry when backend simulation data is unavailable.
