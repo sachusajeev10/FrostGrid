@@ -1,0 +1,16 @@
+# Slim Python 3.12 AWS Lambda container image for FrostGrid
+# Required because NumPy + Pandas + SciPy exceed Lambda's 250 MB unzipped zip limit.
+FROM public.ecr.aws/lambda/python:3.12
+
+WORKDIR ${LAMBDA_TASK_ROOT}
+
+# Copy package metadata and source code
+COPY backend/pyproject.toml ./pyproject.toml
+COPY backend/src ./src
+
+# Install runtime + AWS dependencies without pip cache to keep image slim
+RUN pip install --no-cache-dir ".[aws]"
+
+# Default command serves API Gateway HTTP API via Mangum.
+# AsyncWorkerFunction overrides CMD to frostgrid.lambda_handler.async_job_handler.
+CMD ["frostgrid.lambda_handler.api_handler"]

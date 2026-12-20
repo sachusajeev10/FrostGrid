@@ -1,0 +1,54 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes flow-dash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.energy-flow-active {
+  stroke-dasharray: 6 6;
+  animation: flow-dash 1.2s linear infinite;
+}
+
+.energy-flow-reverse {
+  stroke-dasharray: 6 6;
+  animation: flow-dash 1.2s linear infinite reverse;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .energy-flow-active,
+  .energy-flow-reverse {
+    animation: none;
+  }
+}
+
+/* Custom slim scrollbars for control-room panels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0b1324;
+}
+::-webkit-scrollbar-thumb {
+  background: #1d3258;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #2d4b7d;
+}

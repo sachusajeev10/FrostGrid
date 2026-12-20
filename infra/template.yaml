@@ -1,0 +1,430 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  FrostGrid — The Winter Festival Energy Resilience Twin (Hackathon MVP).
+  Provisions Amplify, API Gateway HTTP API, Lambda (container), DynamoDB, S3,
+  Cognito, EventBridge, SNS, CloudWatch alarms, and an AWS Budgets billing alert.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+  AlertEmail:
+    Type: String
+    Description: Email address subscribed to SNS resilience alerts and AWS Budget warnings.
+  FrontendOrigin:
+    Type: String
+    Default: http://localhost:5173
+    Description: Allowed CORS origin (set to the Amplify Hosting URL after first deploy).
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    Description: Monthly AWS Budget threshold (USD) for MVP cost control.
+  AlertScoreThreshold:
+    Type: Number
+    Default: 75
+    Description: Baseline Passport score below which SNS alert fires.
+  EnableScheduledChecks:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [ENABLED, DISABLED]
+    Description: Toggle daily EventBridge pre-event resilience check (keep DISABLED post-demo).
+  EnableAmplifyApp:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Set true to create an AWS Amplify Hosting app (connect repo via Amplify Console).
+
+Conditions:
+  CreateAmplifyApp: !Equals [!Ref EnableAmplifyApp, 'true']
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 1024
+    Architectures:
+      - x86_64
+    Tracing: Active
+    Environment:
+      Variables:
+        DYNAMODB_TABLE_NAME: !Ref FrostGridTable
+        ARTIFACTS_BUCKET_NAME: !Ref ArtifactsBucket
+        ALERTS_TOPIC_ARN: !Ref AlertsTopic
+        ALERT_SCORE_THRESHOLD: !Ref AlertScoreThreshold
+        ALLOWED_ORIGINS: !Ref FrontendOrigin
+        LOG_LEVEL: INFO
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # 1. Amazon SNS — Alerts for critical load shortages, low scores, and alarms
+  # ---------------------------------------------------------------------------
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub frostgrid-alerts-${EnvironmentName}
+      DisplayName: FrostGrid Resilience Alerts
+
+  AlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # ---------------------------------------------------------------------------
+  # 2. Amazon S3 — Private encrypted storage for full 96-step JSON & Passports
+  # ---------------------------------------------------------------------------
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub frostgrid-artifacts-${EnvironmentName}-${AWS::AccountId}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Suspended
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireDemoArtifactsAfter30Days
+            Status: Enabled
+            ExpirationInDays: 30
+            NoncurrentVersionExpirationInDays: 7
+
+  # ---------------------------------------------------------------------------
+  # 3. Amazon DynamoDB — On-demand single-table metadata store (<4 KB items)
+  # ---------------------------------------------------------------------------
+  FrostGridTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub frostgrid-runs-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: gsi1_pk
+          AttributeType: S
+        - AttributeName: gsi1_sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: gsi1_pk
+              KeyType: HASH
+            - AttributeName: gsi1_sk
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # ---------------------------------------------------------------------------
+  # 4. Amazon Cognito — Organiser authentication (SPA PKCE, no client secret)
+  # ---------------------------------------------------------------------------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub frostgrid-users-${EnvironmentName}
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 10
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub frostgrid-web-${EnvironmentName}
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      SupportedIdentityProviders:
+        - COGNITO
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes:
+        - openid
+        - email
+        - profile
+      CallbackURLs:
+        - !Ref FrontendOrigin
+      LogoutURLs:
+        - !Ref FrontendOrigin
+
+  # ---------------------------------------------------------------------------
+  # 5. Amazon API Gateway (HTTP API v2) + Cognito JWT Authorizer
+  # ---------------------------------------------------------------------------
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Name: !Sub frostgrid-api-${EnvironmentName}
+      StageName: $default
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 10
+        ThrottlingBurstLimit: 20
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref FrontendOrigin
+          - http://localhost:5173
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Authorization
+          - Content-Type
+        MaxAge: 600
+      Auth:
+        Authorizers:
+          CognitoAuthorizer:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience:
+                - !Ref UserPoolClient
+
+  # ---------------------------------------------------------------------------
+  # 6. AWS Lambda (Container) — HTTP API Handler + Least-Privilege IAM
+  # ---------------------------------------------------------------------------
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub frostgrid-api-${EnvironmentName}
+      PackageType: Image
+      ImageConfig:
+        Command:
+          - frostgrid.lambda_handler.api_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FrostGridTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource: !Sub ${ArtifactsBucket.Arn}/*
+            - Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: !Ref AlertsTopic
+            - Effect: Allow
+              Action:
+                - events:PutEvents
+              Resource: !Sub arn:aws:events:${AWS::Region}:${AWS::AccountId}:event-bus/default
+      Events:
+        HealthPublic:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/v1/health
+            Method: GET
+        ProtectedProxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: ANY
+            Auth:
+              Authorizer: CognitoAuthorizer
+    Metadata:
+      DockerTag: latest
+      DockerContext: ..
+      Dockerfile: infra/Dockerfile.lambda
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ApiFunction}
+      RetentionInDays: 14
+
+  # ---------------------------------------------------------------------------
+  # 7. AWS Lambda (Container) + EventBridge — Async Jobs & Scheduled Checks
+  # ---------------------------------------------------------------------------
+  AsyncWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub frostgrid-worker-${EnvironmentName}
+      PackageType: Image
+      Timeout: 120
+      MemorySize: 1536
+      ImageConfig:
+        Command:
+          - frostgrid.lambda_handler.async_job_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FrostGridTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:GetObject
+              Resource: !Sub ${ArtifactsBucket.Arn}/*
+            - Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: !Ref AlertsTopic
+      Events:
+        AsyncDomainJob:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source:
+                - frostgrid.simulation
+              detail-type:
+                - ResiliencePassportRequested
+                - ScenarioRunRequested
+        ScheduledResilienceCheck:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 day)
+            Name: !Sub frostgrid-daily-check-${EnvironmentName}
+            Description: Optional daily pre-event Resilience Passport evaluation
+            Enabled: !Equals [!Ref EnableScheduledChecks, ENABLED]
+            Input: '{"detail-type":"ResiliencePassportRequested","detail":{"job_id":"scheduled-daily"}}'
+    Metadata:
+      DockerTag: latest
+      DockerContext: ..
+      Dockerfile: infra/Dockerfile.lambda
+
+  WorkerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AsyncWorkerFunction}
+      RetentionInDays: 14
+
+  # ---------------------------------------------------------------------------
+  # 8. AWS Amplify Hosting (Optional automated app resource)
+  # ---------------------------------------------------------------------------
+  AmplifyApp:
+    Type: AWS::Amplify::App
+    Condition: CreateAmplifyApp
+    Properties:
+      Name: !Sub frostgrid-web-${EnvironmentName}
+      Platform: WEB
+      EnvironmentVariables:
+        - Name: VITE_API_BASE_URL
+          Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/api/v1
+        - Name: VITE_COGNITO_USER_POOL_ID
+          Value: !Ref UserPool
+        - Name: VITE_COGNITO_CLIENT_ID
+          Value: !Ref UserPoolClient
+        - Name: VITE_AWS_REGION
+          Value: !Ref AWS::Region
+      CustomRules:
+        - Source: </^[^.]+$|\.(?!(css|gif|ico|jpg|js|png|txt|svg|woff|woff2|ttf|map|json)$)([^.]+$)/>
+          Target: /index.html
+          Status: '200'
+
+  # ---------------------------------------------------------------------------
+  # CloudWatch Monitoring Alarms & AWS Budgets Cost Control
+  # ---------------------------------------------------------------------------
+  ApiErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub frostgrid-api-errors-${EnvironmentName}
+      AlarmDescription: Triggers SNS notification when API Lambda errors exceed 2 in 5 minutes.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 2
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions:
+        - !Ref AlertsTopic
+
+  WorkerErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub frostgrid-worker-errors-${EnvironmentName}
+      AlarmDescription: Triggers SNS notification on any async worker Lambda failure.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref AsyncWorkerFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions:
+        - !Ref AlertsTopic
+
+  MonthlyCostBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub frostgrid-mvp-budget-${EnvironmentName}
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUsd
+          Unit: USD
+        TimeUnit: MONTHLY
+        BudgetType: COST
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+Outputs:
+  HttpApiUrl:
+    Description: Base URL for API Gateway HTTP API (append /api/v1 for frontend VITE_API_BASE_URL)
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  CognitoUserPoolId:
+    Value: !Ref UserPool
+  CognitoClientId:
+    Value: !Ref UserPoolClient
+  ArtifactsBucketName:
+    Value: !Ref ArtifactsBucket
+  DynamoDBTableName:
+    Value: !Ref FrostGridTable
+  AlertsTopicArn:
+    Value: !Ref AlertsTopic

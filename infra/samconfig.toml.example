@@ -1,0 +1,11 @@
+# Copy to infra/samconfig.toml and fill in your real AWS region/email before deploying.
+# NEVER commit personal tokens or credentials.
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "frostgrid-dev"
+region = "eu-west-1"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM"
+resolve_image_repos = true
+parameter_overrides = "EnvironmentName=dev AlertEmail=you@example.com FrontendOrigin=http://localhost:5173 MonthlyBudgetUsd=10 EnableScheduledChecks=DISABLED EnableAmplifyApp=false"
