@@ -35,14 +35,14 @@ FrostGrid is a weather-aware digital twin, constrained microgrid optimiser, and 
 
 ## Quickstart (Local Development)
 
-### 1. Start the FastAPI Backend (`http://127.0.0.1:8000`)
+### 1. Start the FastAPI Backend (`http://127.0.0.1:8100`)
 ```powershell
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
 pytest
-uvicorn frostgrid.main:app --reload --port 8000
+uvicorn frostgrid.main:app --reload --port 8100
 ```
 
 ### 2. Start the React Digital Twin (`http://localhost:5173`)
@@ -52,5 +52,17 @@ npm install
 npm run dev
 ```
 
-*(For AWS serverless deployment instructions, see [docs/aws_deployment.md](docs/aws_deployment.md). For the judge presentation and live demo script, see [docs/presentation.md](docs/presentation.md).)*
-"# FrostGrid" 
+*(Note: Port `8100` is used as the local default because some Windows machines reserve `7988–8087` via Hyper-V/WinNAT. For AWS serverless deployment instructions, see [docs/aws_deployment.md](docs/aws_deployment.md). For the judge presentation and live demo script, see [docs/presentation.md](docs/presentation.md).)*
+
+---
+
+## AI Tools Disclosure
+In accordance with the hackathon rules (*"You can use AI coding tools. List the ones you used in your writeup"*), the following AI tool(s) were used during development:
+- **Google Antigravity** (AI coding assistant) — used to assist with architecture drafting, modular implementation, Pydantic schema generation, unit/integration test scaffolding, code review, documentation, and local troubleshooting. All design decisions, reviews, and submission work were directed by the project author.
+- *(Add any other AI tools you personally used here before submitting.)*
+
+---
+
+## Open-Source Credits & Licenses
+- **Backend & Simulation:** Python (PSF), FastAPI (MIT), Pydantic (MIT), NumPy (BSD-3-Clause), Pandas (BSD-3-Clause), SciPy (BSD-3-Clause), Uvicorn (BSD-3-Clause), Mangum (MIT, optional AWS), Boto3 (Apache-2.0, optional AWS), Pytest (MIT), Ruff (MIT), HTTPX (BSD-3-Clause).
+- **Frontend:** React (MIT), TypeScript (Apache-2.0), Vite (MIT), Tailwind CSS (MIT), Recharts (MIT), Lucide React (ISC).
